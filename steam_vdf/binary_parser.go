@@ -9,7 +9,6 @@ type binaryParseStateFn func(parser *binaryParser) binaryParseStateFn
 
 type binaryParser struct {
 	lex   *binaryLexer
-	last  *KeyValues
 	stack ValveDataFile
 	kv    ValveDataFile
 	err   error
@@ -73,12 +72,12 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 
 		itemVal := bp.lex.nextItem()
 
-		if itemKey.typ == BinaryTypeEOF {
+		if itemVal.typ == BinaryTypeEOF {
 			bp.err = errors.New("unexpected vdf binary EOF while parsing value")
 			return nil
 		}
 
-		if itemType.typ == BinaryTypeError {
+		if itemVal.typ == BinaryTypeError {
 			bp.err = itemVal.val.(error)
 			return nil
 		}
@@ -96,10 +95,15 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 				bp.stack[len(bp.stack)-1].Values = append(bp.stack[len(bp.stack)-1].Values, item)
 			}
 			bp.stack = append(bp.stack, item)
-			bp.last = item
 
 		} else {
-			bp.last.Values = append(bp.last.Values, item)
+			// Typed values attach to the enclosing list, like
+			// KVPacker::ReadAsBinary; at the root that is the root list.
+			if len(bp.stack) == 0 {
+				bp.kv = append(bp.kv, item)
+			} else {
+				bp.stack[len(bp.stack)-1].Values = append(bp.stack[len(bp.stack)-1].Values, item)
+			}
 		}
 	}
 }
