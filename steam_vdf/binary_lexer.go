@@ -84,10 +84,12 @@ func lexBinaryValue(bl *binaryLexer) binaryLexStateFn {
 		// do nothing
 	case BinaryTypeColor:
 		fallthrough
-	case BinaryTypePtr:
-		fallthrough
 	case BinaryTypeInt:
 		val, err = bl.readInt()
+	case BinaryTypePtr:
+		// CUtlBuffer PutPtr/GetPtr write sizeof(void*) bytes
+		// Steam client is 64-bit on every platform it ships for, so 8.
+		val, err = bl.readPtr()
 	case BinaryTypeString:
 		val, err = bl.readString()
 	case BinaryTypeUint64:
@@ -128,18 +130,20 @@ func (bl *binaryLexer) readString() (string, error) {
 	return string(bts), nil
 }
 
+// KVPacker::ReadAsBinary WSTRING is a uint16
+// code-unit count followed by that many UTF-16LE code units, with no
+// terminator. An empty wstring is just a zero count.
 func (bl *binaryLexer) readWString() (string, error) {
-	var ws []uint16
-	for {
-		var wc uint16
-		if err := binary.Read(bl.r, binary.LittleEndian, &wc); err == nil {
-			if wc == uint16(BinaryTypeNone) {
-				break
-			}
-			ws = append(ws, wc)
-		} else {
-			return "", err
-		}
+	var nLength uint16
+	if err := binary.Read(bl.r, binary.LittleEndian, &nLength); err != nil {
+		return "", err
+	}
+	if nLength == 0 {
+		return "", nil
+	}
+	ws := make([]uint16, nLength)
+	if err := binary.Read(bl.r, binary.LittleEndian, ws); err != nil {
+		return "", err
 	}
 	return string(utf16.Decode(ws)), nil
 }
@@ -152,6 +156,12 @@ func (bl *binaryLexer) readByte() (b byte, err error) {
 func (bl *binaryLexer) readInt() (i uint32, err error) {
 	err = binary.Read(bl.r, binary.LittleEndian, &i)
 	return i, err
+}
+
+// readPtr reads sizeof(void*) bytes; 64-bit Steam builds store 8.
+func (bl *binaryLexer) readPtr() (p uint64, err error) {
+	err = binary.Read(bl.r, binary.LittleEndian, &p)
+	return p, err
 }
 
 func (bl *binaryLexer) readUint64() (ui64 uint64, err error) {
