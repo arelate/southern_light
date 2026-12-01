@@ -9,11 +9,11 @@ import (
 	"unicode/utf16"
 )
 
+// writeBinaryString mirrors KVPacker PutString: the raw bytes verbatim
+// followed by a NUL. Steam TYPE_STRING values are UTF-8 byte strings.
 func (kv *KeyValues) writeBinaryString(w io.Writer, s string) error {
-	for _, r := range s {
-		if err := binary.Write(w, binary.LittleEndian, byte(r)); err != nil {
-			return err
-		}
+	if _, err := io.WriteString(w, s); err != nil {
+		return err
 	}
 	if err := binary.Write(w, binary.LittleEndian, byte(BinaryTypeNone)); err != nil {
 		return err
