@@ -7,6 +7,11 @@ import (
 
 type binaryParseStateFn func(parser *binaryParser) binaryParseStateFn
 
+// binaryParser assembles lexer records into the tree. A BinaryTypeNone
+// record opens a subtree: the node is pushed onto the stack and its
+// children follow until the matching NullMarker. Typed records attach to
+// the enclosing subtree, or to the root list when the stack is empty,
+// exactly as KVPacker::ReadAsBinary assembles nodes.
 type binaryParser struct {
 	lex   *binaryLexer
 	stack ValveDataFile
@@ -46,6 +51,8 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 			return nil
 		}
 
+		// NullMarker closes the innermost subtree; at the root there is
+		// nothing to close, so it is consumed as a no-op
 		if itemType.typ == BinaryTypeNullMarker {
 			if len(bp.stack) > 0 {
 				bp.stack = bp.stack[:len(bp.stack)-1]
@@ -87,6 +94,7 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 			Type:       itemType.typ,
 			TypedValue: itemVal.val,
 		}
+		// containers keep TypedValue nil; only leaf records carry one
 
 		if itemType.typ == BinaryTypeNone {
 			if len(bp.stack) == 0 {

@@ -32,6 +32,10 @@ const (
 
 type textLexStateFn func(*textLexer) textLexStateFn
 
+// textLexer runs a state-machine lexer: state functions consume the input
+// and emit tokens into a channel until they return nil. start and pos
+// delimit the token being scanned; width is the size of the last rune
+// read and backs up peek/backup.
 type textLexer struct {
 	input string
 	start int
@@ -76,7 +80,9 @@ func (tl *textLexer) emitCond(t textItemType, cond bool) {
 //     control character ('"', '{', '}')
 func lexText(tl *textLexer) textLexStateFn {
 	for {
-		// eat whitespace (CUtlBuffer::EatWhiteSpace)
+		// eat whitespace. CUtlBuffer::EatWhiteSpace uses C isspace (ASCII
+		// only); this lexer accepts the full Unicode space set, so files
+		// using non-breaking spaces as layout parse cleanly here.
 		for {
 			r := tl.next()
 			if r == scanner.EOF {
@@ -89,7 +95,9 @@ func lexText(tl *textLexer) textLexStateFn {
 			}
 			tl.ignore()
 		}
-		// eat line comments (CUtlBuffer::EatCPPComment)
+		// eat line comments. CUtlBuffer::EatCPPComment only recognizes
+		// "//" through end of line; C-style block comments are not part
+		// of the format and lex as unquoted tokens.
 		if strings.HasPrefix(tl.input[tl.pos:], "//") {
 			for {
 				r := tl.next()
@@ -137,6 +145,11 @@ func lexText(tl *textLexer) textLexStateFn {
 	}
 }
 
+// lexTextKeyValue scans the inside of a quoted token. It is entered with
+// start just past the opening quote and consumes through the closing
+// quote. A backslash before '\\' or '"' does not terminate the token
+// (Valve's escape mode); sequences are otherwise passed through
+// uninterpreted. A newline or EOF before the closing quote is an error.
 func lexTextKeyValue(tl *textLexer) textLexStateFn {
 	for {
 		if tl.peek() == quotationMark {
@@ -207,6 +220,10 @@ func (tl *textLexer) nextItem() textLexItem {
 	}
 }
 
+// isText gates which runes may appear inside a quoted token. This is
+// stricter than Valve, whose quoted-token reader accepts any byte until
+// the closing quote; runes outside these Unicode categories produce a
+// lexer error here.
 func isText(r rune) bool {
 	return unicode.IsNumber(r) ||
 		unicode.IsLetter(r) ||

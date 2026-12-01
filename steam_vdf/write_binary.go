@@ -39,6 +39,10 @@ func (kv *KeyValues) writeBinaryWString(w io.Writer, s string) error {
 	return nil
 }
 
+// WriteBinary emits the node as one record: type byte, NUL-terminated
+// key, then the payload implied by Type. A None-typed node is a subtree:
+// it carries no payload and terminates with a NullMarker after its
+// children.
 func (kv *KeyValues) WriteBinary(w io.Writer) error {
 
 	if err := binary.Write(w, binary.LittleEndian, kv.Type); err != nil {
@@ -49,6 +53,8 @@ func (kv *KeyValues) WriteBinary(w io.Writer) error {
 		return err
 	}
 
+	// only nodes with a typed value carry a payload; nodes parsed from
+	// text have TypedValue unset and are written as payload-less records
 	if kv.TypedValue != nil {
 		switch kv.Type {
 		case BinaryTypeString:
@@ -74,6 +80,9 @@ func (kv *KeyValues) WriteBinary(w io.Writer) error {
 				return err
 			}
 		default:
+			// remaining scalar types (int, color, float, uint64) are
+			// fixed-width little-endian values; binary.Write encodes
+			// them from their native Go types
 			if err := binary.Write(w, binary.LittleEndian, kv.TypedValue); err != nil {
 				return err
 			}
@@ -102,7 +111,7 @@ func WriteBinary(writer io.Writer, vdf ValveDataFile) error {
 		}
 	}
 
-	// write top level null marker
+	// the file terminates with a NullMarker byte
 	return binary.Write(writer, binary.LittleEndian, BinaryTypeNullMarker)
 }
 

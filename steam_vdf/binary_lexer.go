@@ -14,6 +14,10 @@ type binaryLexItem struct {
 
 type binaryLexStateFn func(*binaryLexer) binaryLexStateFn
 
+// binaryLexer decodes the binary VDF record stream. Every record is a
+// type byte followed by a NUL-terminated key and a type-specific payload;
+// nested subtrees are records of BinaryTypeNone whose children follow,
+// terminated by a BinaryTypeNullMarker byte.
 type binaryLexer struct {
 	r      io.Reader
 	eof    bool
@@ -37,6 +41,9 @@ func (bl *binaryLexer) run() {
 	close(bl.items)
 }
 
+// lexBinaryType reads the record's type byte. Valve's KVPacker::ReadAsBinary
+// has no explicit unknown-type handling and would misinterpret the bytes
+// that follow; this lexer rejects them outright.
 func lexBinaryType(bl *binaryLexer) binaryLexStateFn {
 	t, err := bl.readByte()
 	if err != nil {
@@ -51,6 +58,8 @@ func lexBinaryType(bl *binaryLexer) binaryLexStateFn {
 	}
 
 	if bit == BinaryTypeNullMarker {
+		// subtree/file terminator: no key or payload follows, scanning
+		// continues (a stray extra marker at the root is tolerated)
 		bl.emit(BinaryTypeNullMarker, nil)
 		return lexBinaryType
 	}
@@ -62,6 +71,8 @@ func lexBinaryType(bl *binaryLexer) binaryLexStateFn {
 }
 
 func lexBinaryKey(bl *binaryLexer) binaryLexStateFn {
+	// the key is always a NUL-terminated string, whatever payload type
+	// follows it
 	str, err := bl.readString()
 	if err != nil {
 		return bl.errorf(err)
@@ -72,6 +83,8 @@ func lexBinaryKey(bl *binaryLexer) binaryLexStateFn {
 	return lexBinaryValue
 }
 
+// lexBinaryValue reads the payload for the pending record type. None and
+// NullMarker records carry no payload; they only open or close subtrees.
 func lexBinaryValue(bl *binaryLexer) binaryLexStateFn {
 
 	var val any
@@ -114,6 +127,9 @@ func lexBinaryValue(bl *binaryLexer) binaryLexStateFn {
 	return lexBinaryType
 }
 
+// readString reads a NUL-terminated string with no length prefix. The
+// terminator is byte 0, which is also the BinaryTypeNone record type, so
+// a stray zero byte ends the string rather than erroring.
 func (bl *binaryLexer) readString() (string, error) {
 	var bts []byte
 	for {
@@ -174,6 +190,9 @@ func (bl *binaryLexer) readFloat32() (f32 float32, err error) {
 	return f32, err
 }
 
+// errorf maps a read failure to a sentinel: io.EOF becomes BinaryTypeEOF
+// so the parser can tell a clean end of stream from a record truncated
+// mid-way (unexpected EOF or a short read is a real error).
 func (bl *binaryLexer) errorf(err error) binaryLexStateFn {
 
 	if errors.Is(err, io.EOF) {

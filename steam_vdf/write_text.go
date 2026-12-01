@@ -35,6 +35,11 @@ func HumanReadable() []VdfWriteOptions {
 
 const Ext = ".vdf"
 
+// WriteString renders the node in Valve text format. A node opens a brace
+// block when it has children, or when it has neither children nor a
+// value; a node with only a Value is written as a single key/value line.
+// Keys and values are quoted verbatim, without escaping — unlike Valve's
+// Save, which escapes embedded quotes (and backslashes in escape mode).
 func (kv *KeyValues) WriteString(w io.Writer, depth int, wo ...VdfWriteOptions) error {
 
 	if slices.Contains(wo, VdfTabsIndent) && slices.Contains(wo, VdfSpacesIndent) {
