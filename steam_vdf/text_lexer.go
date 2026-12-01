@@ -2,6 +2,7 @@ package steam_vdf
 
 import (
 	"fmt"
+	"strings"
 	"text/scanner"
 	"unicode"
 	"unicode/utf8"
@@ -14,8 +15,9 @@ const (
 )
 
 type textLexItem struct {
-	typ textItemType
-	val string
+	typ  textItemType
+	val  string
+	cond bool // unquoted token containing [...] (ReadToken's wasConditional)
 }
 
 type textItemType int
@@ -55,33 +57,84 @@ func (tl *textLexer) run() {
 }
 
 func (tl *textLexer) emit(t textItemType) {
-	tl.items <- textLexItem{t, tl.input[tl.start:tl.pos]}
+	tl.items <- textLexItem{t, tl.input[tl.start:tl.pos], false}
 	tl.start = tl.pos
 }
 
+// emitCond sets the wasConditional flag on an unquoted token.
+func (tl *textLexer) emitCond(t textItemType, cond bool) {
+	tl.items <- textLexItem{t, tl.input[tl.start:tl.pos], cond}
+	tl.start = tl.pos
+}
+
+// lexText scans the next token, mirroring KeyValues::ReadToken plus CUtlBuffer::EatCPPComment:
+//   - whitespace is skipped
+//   - "//" line comments are skipped to end of line
+//   - quoted tokens are parsed by lexTextKeyValue
+//   - "{" and "}" are single-character control tokens
+//   - anything else is an unquoted token, read until whitespace or a
+//     control character ('"', '{', '}')
 func lexText(tl *textLexer) textLexStateFn {
 	for {
-		r := tl.next()
+		// eat whitespace (CUtlBuffer::EatWhiteSpace)
+		for {
+			r := tl.next()
+			if r == scanner.EOF {
+				tl.emit(textItemEOF)
+				return nil
+			}
+			if !unicode.IsSpace(r) {
+				tl.backup()
+				break
+			}
+			tl.ignore()
+		}
+		// eat line comments (CUtlBuffer::EatCPPComment)
+		if strings.HasPrefix(tl.input[tl.pos:], "//") {
+			for {
+				r := tl.next()
+				if r == '\n' || r == scanner.EOF {
+					break
+				}
+			}
+			tl.ignore()
+			continue
+		}
+		r := tl.peek()
 		switch r {
 		case quotationMark:
+			tl.next()
 			tl.ignore()
 			return lexTextKeyValue
 		case leftCurlyBracket:
+			tl.next()
 			tl.emit(textItemLeftCurlyBracket)
-			return lexText
+			continue
 		case rightCurlyBracket:
+			tl.next()
 			tl.emit(textItemRightCurlyBracket)
-			return lexText
+			continue
 		}
-		if unicode.IsSpace(r) {
-			tl.ignore()
+		// unquoted token: read until whitespace or a control character;
+		// a '[' ... ']' pair marks a conditional
+		bConditionalStart := false
+		wasConditional := false
+		for {
+			r := tl.next()
+			if r == scanner.EOF || unicode.IsSpace(r) ||
+				r == quotationMark || r == leftCurlyBracket || r == rightCurlyBracket {
+				tl.backup()
+				break
+			}
+			if r == '[' {
+				bConditionalStart = true
+			}
+			if r == ']' && bConditionalStart {
+				wasConditional = true
+			}
 		}
-		if r == scanner.EOF {
-			break
-		}
+		tl.emitCond(textItemKeyValue, wasConditional)
 	}
-	tl.emit(textItemEOF)
-	return nil
 }
 
 func lexTextKeyValue(tl *textLexer) textLexStateFn {
@@ -140,6 +193,7 @@ func (tl *textLexer) errorf(format string, args ...any) textLexStateFn {
 	tl.items <- textLexItem{
 		textItemError,
 		fmt.Sprintf(format, args...),
+		false,
 	}
 	return nil
 }
