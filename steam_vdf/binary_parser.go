@@ -37,7 +37,25 @@ func (bp *binaryParser) run() error {
 	return nil
 }
 
+// attach places a finished record under the enclosing subtree, or at the
+// root list when the stack is empty.
+func (bp *binaryParser) attach(item *KeyValues) {
+	if len(bp.stack) == 0 {
+		bp.kv = append(bp.kv, item)
+	} else {
+		bp.stack[len(bp.stack)-1].Values = append(bp.stack[len(bp.stack)-1].Values, item)
+	}
+}
+
 func parseNextValue(bp *binaryParser) binaryParseStateFn {
+
+	// atListStart tracks whether the next type read is the first record
+	// of the current list — the root list at entry, a list just opened
+	// by a None record after a push. It only shapes the EOF error: every
+	// list must be closed by a NullMarker (KVPacker::ReadAsBinary
+	// returns buffer.IsValid()), so EOF where a record type or that
+	// marker is expected fails the load either way.
+	atListStart := true
 
 	for {
 		itemType := bp.lex.nextItem()
@@ -48,18 +66,27 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 		}
 
 		if itemType.typ == BinaryTypeEOF {
+			if atListStart {
+				bp.err = errors.New("unexpected vdf binary EOF at list start")
+			} else {
+				bp.err = errors.New("unexpected vdf binary EOF while parsing peer/nullmarker")
+			}
 			return nil
 		}
 
-		// NullMarker closes the innermost subtree; at the root there is
-		// nothing to close, so it is consumed as a no-op
+		// NullMarker closes the innermost subtree. At the root it closes
+		// the root list: the load is complete and anything after it is
+		// never read (ReadAsBinary breaks out of its peer loop).
 		if itemType.typ == BinaryTypeNullMarker {
 			if len(bp.stack) > 0 {
 				bp.stack = bp.stack[:len(bp.stack)-1]
+				atListStart = false // the enclosing list continues
+				continue
 			}
-			return parseNextValue
+			return nil
 		}
 
+		// the key is read whatever the payload type is
 		itemKey := bp.lex.nextItem()
 
 		if itemKey.typ == BinaryTypeEOF {
@@ -77,6 +104,16 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 			return nil
 		}
 
+		if itemType.unknown {
+			// unknown record type: ReadAsBinary's default branch reads
+			// the key, sets no value, and lets the next byte act as the
+			// peer/nullmarker — the node keeps just its name and the
+			// default (none) type
+			bp.attach(&KeyValues{Key: itemKey.val.(string)})
+			atListStart = false
+			continue
+		}
+
 		itemVal := bp.lex.nextItem()
 
 		if itemVal.typ == BinaryTypeEOF {
@@ -89,6 +126,15 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 			return nil
 		}
 
+		if itemType.typ == BinaryTypeWString && itemVal.val == nil {
+			// a WSTRING count whose body does not fit the remaining
+			// buffer is skipped silently (the GetBytesRemaining guard);
+			// the node keeps just its name and the default (none) type
+			bp.attach(&KeyValues{Key: itemKey.val.(string)})
+			atListStart = false
+			continue
+		}
+
 		item := &KeyValues{
 			Key:        itemKey.val.(string),
 			Type:       itemType.typ,
@@ -96,29 +142,27 @@ func parseNextValue(bp *binaryParser) binaryParseStateFn {
 		}
 		// containers keep TypedValue nil; only leaf records carry one
 
+		bp.attach(item)
 		if itemType.typ == BinaryTypeNone {
-			if len(bp.stack) == 0 {
-				bp.kv = append(bp.kv, item)
-			} else {
-				bp.stack[len(bp.stack)-1].Values = append(bp.stack[len(bp.stack)-1].Values, item)
-			}
 			bp.stack = append(bp.stack, item)
-
-		} else {
-			// Typed values attach to the enclosing list, like
-			// KVPacker::ReadAsBinary; at the root that is the root list.
-			if len(bp.stack) == 0 {
-				bp.kv = append(bp.kv, item)
-			} else {
-				bp.stack[len(bp.stack)-1].Values = append(bp.stack[len(bp.stack)-1].Values, item)
-			}
+			atListStart = true // its children open a fresh list
+			continue
 		}
+		atListStart = false
 	}
 }
 
 func ReadBinary(reader io.Reader) (ValveDataFile, error) {
 
-	p := newBinaryParser(newBinaryLexer(reader))
+	// the whole stream is buffered so GetBytesRemaining-style guards can
+	// be evaluated — KVPacker::ReadAsBinary runs over a fully-sized
+	// CUtlBuffer, and the WSTRING guard depends on the bytes remaining
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+
+	p := newBinaryParser(newBinaryLexer(data))
 	if err := p.run(); err != nil {
 		return nil, p.err
 	}

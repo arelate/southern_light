@@ -1,6 +1,7 @@
 package steam_vdf
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -8,8 +9,9 @@ import (
 )
 
 type binaryLexItem struct {
-	typ BinaryType
-	val any
+	typ     BinaryType
+	val     any
+	unknown bool // record whose type byte is not a known pack type
 }
 
 type binaryLexStateFn func(*binaryLexer) binaryLexStateFn
@@ -19,15 +21,15 @@ type binaryLexStateFn func(*binaryLexer) binaryLexStateFn
 // nested subtrees are records of BinaryTypeNone whose children follow,
 // terminated by a BinaryTypeNullMarker byte.
 type binaryLexer struct {
-	r      io.Reader
+	r      *bytes.Reader
 	eof    bool
 	expTyp BinaryType
 	items  chan binaryLexItem
 }
 
-func newBinaryLexer(r io.Reader) *binaryLexer {
+func newBinaryLexer(data []byte) *binaryLexer {
 	l := &binaryLexer{
-		r:     r,
+		r:     bytes.NewReader(data),
 		items: make(chan binaryLexItem),
 	}
 	go l.run()
@@ -42,8 +44,11 @@ func (bl *binaryLexer) run() {
 }
 
 // lexBinaryType reads the record's type byte. Valve's KVPacker::ReadAsBinary
-// has no explicit unknown-type handling and would misinterpret the bytes
-// that follow; this lexer rejects them outright.
+// has no explicit unknown-type handling: its default branch reads the key,
+// sets no value, and lets the following byte act as the peer/nullmarker —
+// so unknown bytes are records like any other, not errors. They are
+// carried with the unknown flag because raw bytes 0xFF/0xFE share values
+// with the stream-end/error sentinels.
 func lexBinaryType(bl *binaryLexer) binaryLexStateFn {
 	t, err := bl.readByte()
 	if err != nil {
@@ -53,13 +58,13 @@ func lexBinaryType(bl *binaryLexer) binaryLexStateFn {
 	bit := BinaryType(t)
 
 	if !IsKnownBinaryType(bit) {
-		bl.emit(BinaryTypeError, errors.New("unknown binary type"))
-		return nil
+		bl.items <- binaryLexItem{bit, nil, true}
+		return lexBinaryUnknownKey
 	}
 
 	if bit == BinaryTypeNullMarker {
-		// subtree/file terminator: no key or payload follows, scanning
-		// continues (a stray extra marker at the root is tolerated)
+		// subtree terminator; at the root it closes the root list, which
+		// the parser treats as the end of the load
 		bl.emit(BinaryTypeNullMarker, nil)
 		return lexBinaryType
 	}
@@ -68,6 +73,19 @@ func lexBinaryType(bl *binaryLexer) binaryLexStateFn {
 	bl.emit(bit, nil)
 
 	return lexBinaryKey
+}
+
+// lexBinaryUnknownKey reads the key of an unknown-type record. No payload
+// follows; the next byte is the peer/nullmarker type.
+func lexBinaryUnknownKey(bl *binaryLexer) binaryLexStateFn {
+	str, err := bl.readString()
+	if err != nil {
+		return bl.errorf(err)
+	}
+
+	bl.emit(BinaryTypeString, str)
+
+	return lexBinaryType
 }
 
 func lexBinaryKey(bl *binaryLexer) binaryLexStateFn {
@@ -146,20 +164,25 @@ func (bl *binaryLexer) readString() (string, error) {
 	return string(bts), nil
 }
 
-// KVPacker::ReadAsBinary WSTRING is a uint16
-// code-unit count followed by that many UTF-16LE code units, with no
-// terminator. An empty wstring is just a zero count.
-func (bl *binaryLexer) readWString() (string, error) {
+// readWString returns the decoded string, or nil (no error) when the
+// value is skipped: KVPacker::ReadAsBinary trusts the uint16 code-unit
+// count only while the body fits the remaining buffer (the
+// GetBytesRemaining guard) — otherwise no value is set and the node
+// keeps just its name. An empty wstring is a zero count.
+func (bl *binaryLexer) readWString() (any, error) {
 	var nLength uint16
 	if err := binary.Read(bl.r, binary.LittleEndian, &nLength); err != nil {
-		return "", err
+		return nil, err
 	}
 	if nLength == 0 {
 		return "", nil
 	}
+	if int(nLength)*2 > bl.r.Len() {
+		return nil, nil
+	}
 	ws := make([]uint16, nLength)
 	if err := binary.Read(bl.r, binary.LittleEndian, ws); err != nil {
-		return "", err
+		return nil, err
 	}
 	return string(utf16.Decode(ws)), nil
 }
@@ -200,12 +223,12 @@ func (bl *binaryLexer) errorf(err error) binaryLexStateFn {
 		return nil
 	}
 
-	bl.items <- binaryLexItem{BinaryTypeError, err}
+	bl.items <- binaryLexItem{BinaryTypeError, err, false}
 	return nil
 }
 
 func (bl *binaryLexer) emit(t BinaryType, val any) {
-	bl.items <- binaryLexItem{t, val}
+	bl.items <- binaryLexItem{t, val, false}
 }
 
 func (bl *binaryLexer) nextItem() binaryLexItem {
