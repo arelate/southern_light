@@ -14,10 +14,18 @@ const (
 	quotationMark     = '"'
 )
 
+// keyValuesTokenSize mirrors KEYVALUES_TOKEN_SIZE: the shared token
+// buffer every ReadToken result is copied into. Tokens longer than this
+// minus one byte are cut: quoted tokens silently (GetDelimitedString
+// drops the excess), unquoted tokens with a console-only
+// " ReadToken overflow" report that does not fail the load.
+const keyValuesTokenSize = 4096
+
 type textLexItem struct {
-	typ  textItemType
-	val  string
-	cond bool // unquoted token containing [...] (ReadToken's wasConditional)
+	typ      textItemType
+	val      string
+	cond     bool // unquoted token containing [...] (ReadToken wasConditional)
+	overflow bool // token exceeded the token buffer and was truncated
 }
 
 type textItemType int
@@ -61,13 +69,7 @@ func (tl *textLexer) run() {
 }
 
 func (tl *textLexer) emit(t textItemType) {
-	tl.items <- textLexItem{t, tl.input[tl.start:tl.pos], false}
-	tl.start = tl.pos
-}
-
-// emitCond sets the wasConditional flag on an unquoted token.
-func (tl *textLexer) emitCond(t textItemType, cond bool) {
-	tl.items <- textLexItem{t, tl.input[tl.start:tl.pos], cond}
+	tl.items <- textLexItem{t, tl.input[tl.start:tl.pos], false, false}
 	tl.start = tl.pos
 }
 
@@ -141,41 +143,60 @@ func lexText(tl *textLexer) textLexStateFn {
 				wasConditional = true
 			}
 		}
-		tl.emitCond(textItemKeyValue, wasConditional)
+		// token buffer overflow: the first keyValuesTokenSize-1 bytes are
+		// kept, the excess bytes are scanned and dropped. Valve reports
+		// the overflow for console spew only, so it is carried on the item
+		// and not surfaced as a parse error.
+		content := tl.input[tl.start:tl.pos]
+		overflow := len(content) > keyValuesTokenSize-1
+		if overflow {
+			content = content[:keyValuesTokenSize-1]
+		}
+		tl.items <- textLexItem{textItemKeyValue, content, wasConditional, overflow}
+		tl.start = tl.pos
 	}
 }
 
 // lexTextKeyValue scans the inside of a quoted token. It is entered with
 // start just past the opening quote and consumes through the closing
-// quote. A backslash before '\\' or '"' does not terminate the token
-// (Valve's escape mode); sequences are otherwise passed through
-// uninterpreted. A newline or EOF before the closing quote is an error.
+// quote, mirroring CUtlBuffer::GetDelimitedString with
+// CUtlNoEscConversion — Valve's default, raw mode: every byte up to the
+// next quote is verbatim content, backslashes are ordinary data, quoted
+// tokens may span newlines, and an unterminated token simply runs to end
+// of file. (Valve's UsesEscapeSequences(true) mode, which decodes \n and
+// friends, is not implemented here. It is primarily a game-content
+// feature — files authored with CUtlBuffer escape conversion; Steam's
+// own configuration files don't use escape sequences, so raw mode is
+// what they need.)
 func lexTextKeyValue(tl *textLexer) textLexStateFn {
 	for {
 		if tl.peek() == quotationMark {
-			tl.emit(textItemKeyValue)
+			// GetDelimitedString copies at most keyValuesTokenSize-1
+			// content bytes and truncates the rest silently
+			content := tl.input[tl.start:tl.pos]
+			if len(content) > keyValuesTokenSize-1 {
+				content = content[:keyValuesTokenSize-1]
+			}
+			tl.items <- textLexItem{textItemKeyValue, content, false, false}
+			tl.start = tl.pos
 			tl.next()
+			// reset start so the next token cannot swallow the quote
+			tl.ignore()
 			return lexText
 		}
-		r := tl.next()
-		if r == '\\' {
-			if tl.peek() == '\\' {
-				tl.next()
-				continue
-			}
-			if tl.peek() == quotationMark {
-				tl.next()
-				continue
-			}
+		if tl.next() == scanner.EOF {
+			break
 		}
-		if isText(r) {
-			continue
-		}
-		if r == scanner.EOF || r == '\n' {
-			return tl.errorf("unclosed key value")
-		}
-		return tl.errorf("bad key value syntax: %q", tl.input[tl.start:tl.pos])
 	}
+	// unterminated: emit what was read (capped like any quoted token);
+	// the parser notices the missing close when the stream ends
+	content := tl.input[tl.start:tl.pos]
+	if len(content) > keyValuesTokenSize-1 {
+		content = content[:keyValuesTokenSize-1]
+	}
+	tl.items <- textLexItem{textItemKeyValue, content, false, false}
+	tl.start = tl.pos
+	return lexText
 }
 
 func (tl *textLexer) next() (rune rune) {
@@ -207,6 +228,7 @@ func (tl *textLexer) errorf(format string, args ...any) textLexStateFn {
 		textItemError,
 		fmt.Sprintf(format, args...),
 		false,
+		false,
 	}
 	return nil
 }
@@ -218,16 +240,4 @@ func (tl *textLexer) nextItem() textLexItem {
 			return item
 		}
 	}
-}
-
-// isText gates which runes may appear inside a quoted token. This is
-// stricter than Valve, whose quoted-token reader accepts any byte until
-// the closing quote; runes outside these Unicode categories produce a
-// lexer error here.
-func isText(r rune) bool {
-	return unicode.IsNumber(r) ||
-		unicode.IsLetter(r) ||
-		unicode.IsPunct(r) ||
-		unicode.IsSpace(r) ||
-		unicode.IsSymbol(r)
 }

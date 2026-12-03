@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode/utf16"
 )
 
 type textParseStateFn func(parser *textParser) textParseStateFn
@@ -20,22 +21,37 @@ type textParser struct {
 	last    *KeyValues
 	stack   ValveDataFile
 	kv      ValveDataFile
+	conds   map[Conditional]any // caller-supplied true flags for EvaluateConditional
 	err     error
-	pending *textLexItem        // one-token pushback for the look-ahead
-	rejects map[*KeyValues]bool // nodes rejected by conditionals
+	pending *textLexItem       // one-token pushback for the look-ahead
+	rejects map[*KeyValues]any // nodes rejected by conditionals
 }
 
-func newTextParser(lex *textLexer) *textParser {
+func newTextParser(lex *textLexer, conds []Conditional) *textParser {
 	p := &textParser{
-		lex: lex,
-		kv:  make(ValveDataFile, 0),
+		lex:   lex,
+		kv:    make(ValveDataFile, 0),
+		conds: conditionalContext(conds),
 	}
 	return p
+}
+
+// conditionalContext indexes the caller-supplied flags for lookup,
+// lowercased so any spelling matches the way Valve's stristr does.
+func conditionalContext(conds []Conditional) map[Conditional]any {
+	m := make(map[Conditional]any, len(conds))
+	for _, c := range conds {
+		m[Conditional(strings.ToLower(string(c)))] = nil
+	}
+	return m
 }
 
 // nextItem honors the pending slot. The lexer is channel-driven and
 // cannot seek, so the one-token look-ahead Valve implements with
 // CUtlBuffer::SeekGet is mirrored by pushing the token back here.
+// An item's overflow flag is deliberately not acted on: Valve's
+// " ReadToken overflow" report is console spew that never fails the
+// load, and the module has no channel for it.
 func (tp *textParser) nextItem() textLexItem {
 	if tp.pending != nil {
 		it := *tp.pending
@@ -43,6 +59,14 @@ func (tp *textParser) nextItem() textLexItem {
 		return it
 	}
 	return tp.lex.nextItem()
+}
+
+// addSoftError attaches a non-fatal report to the node it relates to.
+// Valve routes these through its error stack (console spew, with the key
+// chain as context) without failing the load; the parse continues and the
+// tree is kept. Enumerate them with ValveDataFile.SoftErrors.
+func (kv *KeyValues) addSoftError(msg string) {
+	kv.SoftErrors = append(kv.SoftErrors, msg)
 }
 
 func (tp *textParser) unread(it textLexItem) {
@@ -55,18 +79,20 @@ func (tp *textParser) unread(it textLexItem) {
 // then clears or unlinks it.
 func (tp *textParser) reject(kv *KeyValues) {
 	if tp.rejects == nil {
-		tp.rejects = make(map[*KeyValues]bool)
+		tp.rejects = make(map[*KeyValues]any)
 	}
 	tp.rejects[kv] = true
 }
 
-// evaluateConditional mirrors KeyValues::EvaluateConditional. Flags are
-// matched case-insensitively as substrings, in the same order the C++
-// checks them, so a token mentioning several flags resolves to the first
-// one; a leading '!' negates without affecting the search. Valve's checks
-// are runtime platform queries; this module assumes the desktop Steam
-// client, where only $WIN32 and $WINDOWS are true.
-func evaluateConditional(str string) bool {
+// evaluateConditional mirrors KeyValues.cpp EvaluateConditional: tags
+// are matched case-insensitively as substrings, in the order the C++
+// checks them, so a token naming several flags resolves to the first
+// one; a leading '!' negates the resolved flag, but an unknown flag is
+// false with or without negation. Truth is caller-supplied — the
+// variadic context of ReadText names the flags that resolve true; with
+// none given, ReadText assumes the desktop Steam client, where Valve's
+// checks make $win32 and $windows true and every other flag false.
+func (tp *textParser) evaluateConditional(str string) bool {
 	if str == "" {
 		return false
 	}
@@ -75,21 +101,14 @@ func evaluateConditional(str string) bool {
 	}
 	bNot := strings.HasPrefix(str, "!")
 	str = strings.ToLower(str)
-	switch {
-	case strings.Contains(str, "$deck"):
-		return false != bNot
-	case strings.Contains(str, "$x360"):
-		return false != bNot
-	case strings.Contains(str, "$win32"):
-		return true != bNot
-	case strings.Contains(str, "$windows"):
-		return true != bNot
-	case strings.Contains(str, "$osx"):
-		return false != bNot
-	case strings.Contains(str, "$linux"):
-		return false != bNot
-	case strings.Contains(str, "$posix"):
-		return false != bNot
+	for _, c := range conditionals {
+		if strings.Contains(str, string(c)) {
+			_, bValid := tp.conds[c]
+			if bNot {
+				return !bValid
+			}
+			return bValid
+		}
 	}
 	return false
 }
@@ -103,31 +122,65 @@ func (tp *textParser) run() error {
 	}
 	// drop conditionally rejected nodes. Valve clears a rejected root key
 	// and unlinks a rejected child after its contents have been parsed;
-	// pruning the finished tree has the same effect on the result.
+	// pruning the finished tree has the same effect on the result. The
+	// reports of pruned subtrees are hoisted into the nearest surviving
+	// root: prepended when a later root survives (their reports preceded
+	// that root's reports in parse order), appended to the last surviving
+	// root otherwise. A rejected root with no surviving sibling leaves
+	// its reports without a carrier, so they are dropped.
 	out := tp.kv[:0]
+	var hoisted []string
 	for _, kv := range tp.kv {
-		if tp.rejects[kv] {
+		if _, ok := tp.rejects[kv]; ok {
+			hoisted = append(hoisted, collectSoftErrors(kv)...)
 			continue
 		}
 		pruneRejected(kv, tp.rejects)
+		if len(hoisted) > 0 {
+			kv.SoftErrors = append(hoisted, kv.SoftErrors...)
+			hoisted = nil
+		}
 		out = append(out, kv)
+	}
+	if len(hoisted) > 0 && len(out) > 0 {
+		last := out[len(out)-1]
+		last.SoftErrors = append(last.SoftErrors, hoisted...)
 	}
 	tp.kv = out
 	return nil
 }
 
 // pruneRejected removes rejected subtrees in place. Reusing the Values
-// slice keeps the relative order of surviving siblings.
-func pruneRejected(nv *KeyValues, rejects map[*KeyValues]bool) {
+// slice keeps the relative order of surviving siblings. Reports attached
+// to pruned nodes survive: they are hoisted into the nearest surviving
+// ancestor and prepended, because those reports happened while the pruned
+// subtree parsed — before any end-of-stream report the ancestor collected
+// itself.
+func pruneRejected(nv *KeyValues, rejects map[*KeyValues]any) {
+	var hoisted []string
 	out := nv.Values[:0]
 	for _, v := range nv.Values {
-		if rejects[v] {
+		if _, ok := rejects[v]; ok {
+			hoisted = append(hoisted, collectSoftErrors(v)...)
 			continue
 		}
 		pruneRejected(v, rejects)
 		out = append(out, v)
 	}
 	nv.Values = out
+	if len(hoisted) > 0 {
+		nv.SoftErrors = append(hoisted, nv.SoftErrors...)
+	}
+}
+
+// collectSoftErrors gathers a subtree's reports in enumeration order
+// (post-order), used when a whole subtree is pruned.
+func collectSoftErrors(nv *KeyValues) []string {
+	var out []string
+	for _, v := range nv.Values {
+		out = append(out, collectSoftErrors(v)...)
+	}
+	return append(out, nv.SoftErrors...)
 }
 
 func parseTextKey(tp *textParser) textParseStateFn {
@@ -135,6 +188,21 @@ func parseTextKey(tp *textParser) textParseStateFn {
 		item := tp.nextItem()
 		switch item.typ {
 		case textItemKeyValue:
+			if len(tp.stack) == 0 {
+				// root loop: an empty first token ends the parse
+				// silently, and #include/#base are macros rather than
+				// keys — the filename token is consumed and skipped
+				// (ParseIncludedKeys needs a filesystem the module does
+				// not have)
+				if item.val == "" {
+					return breakParse
+				}
+				if strings.EqualFold(item.val, "#include") ||
+					strings.EqualFold(item.val, "#base") {
+					_ = tp.nextItem()
+					continue
+				}
+			}
 			tp.last = &KeyValues{Key: item.val}
 			if len(tp.stack) == 0 {
 				tp.kv = append(tp.kv, tp.last)
@@ -143,13 +211,24 @@ func parseTextKey(tp *textParser) textParseStateFn {
 			}
 			return parseTextValue
 		case textItemRightCurlyBracket:
-			// closes the innermost block; a stray brace at the root has
-			// no block to close and is ignored
 			if len(tp.stack) > 0 {
+				// closes the innermost block
 				tp.stack = tp.stack[:len(tp.stack)-1]
+				return parseTextKey
 			}
-			return parseTextKey
+			// at the root a closing brace is an ordinary key name; the
+			// do-while then expects a "{" as usual
+			tp.last = &KeyValues{Key: item.val}
+			tp.kv = append(tp.kv, tp.last)
+			return parseTextValue
 		case textItemEOF:
+			// every open block reads the EOF at its key position and
+			// reports it before returning; the root do-while exits
+			// silently. The innermost frame reads first, so reports
+			// attach from the top of the stack down.
+			for i := len(tp.stack) - 1; i >= 0; i-- {
+				tp.stack[i].addSoftError("got EOF instead of keyname")
+			}
 			return breakParse
 		case textItemError:
 			tp.err = errors.New(item.val)
@@ -171,7 +250,7 @@ func parseTextValue(tp *textParser) textParseStateFn {
 	if item.cond {
 		// conditional between key and value/brace: Valve evaluates the
 		// tag, then reads the token it actually wanted
-		accepted = evaluateConditional(item.val)
+		accepted = tp.evaluateConditional(item.val)
 		item = tp.nextItem()
 	}
 	if !accepted {
@@ -181,10 +260,15 @@ func parseTextValue(tp *textParser) textParseStateFn {
 	switch item.typ {
 	case textItemKeyValue:
 		if item.cond {
-			// a tag directly after the first one is malformed; Valve
-			// stops parsing the block here
-			tp.err = errors.New("got conditional between key and value")
-			return breakParse
+			if len(tp.stack) > 0 {
+				// a tag directly after the first one is malformed; Valve
+				// stops parsing the block here
+				tp.err = errors.New("got conditional between key and value")
+				return breakParse
+			}
+			// at the root the tag token simply fails the "{" check
+			tp.last.addSoftError("missing {")
+			return parseTextKey
 		}
 		if len(tp.stack) > 0 {
 			tp.last.Value = &item.val
@@ -192,7 +276,7 @@ func parseTextValue(tp *textParser) textParseStateFn {
 			// trailing conditional tag; anything else is pushed back
 			peek := tp.nextItem()
 			if peek.cond {
-				if !evaluateConditional(peek.val) {
+				if !tp.evaluateConditional(peek.val) {
 					tp.reject(tp.last)
 				}
 			} else {
@@ -200,12 +284,20 @@ func parseTextValue(tp *textParser) textParseStateFn {
 			}
 			return parseTextKey
 		}
-		// at the root, a token that is not "{" after a key is an error.
-		// Valve keeps the key as an empty node and continues; this parser
-		// aborts the whole file.
-		tp.err = errors.New("LoadFromBuffer: missing {")
-		return nil
+		// at the root, only "{" may follow a key. Valve reports
+		// "missing {" and keeps the key without a value (the token is
+		// consumed and dropped); the do-while continues with the next
+		// token.
+		tp.last.addSoftError("missing {")
+		return parseTextKey
 	case textItemLeftCurlyBracket:
+		if len(tp.stack) >= 100 {
+			// recursion overflow: Valve returns from the nested
+			// RecursiveLoadFromBuffer immediately, leaving the key
+			// valueless, so parsing continues in the enclosing block
+			tp.last.addSoftError("recursion overflow")
+			return parseTextKey
+		}
 		tp.stack = append(tp.stack, tp.last)
 		return parseTextKey
 	case textItemRightCurlyBracket:
@@ -213,18 +305,18 @@ func parseTextValue(tp *textParser) textParseStateFn {
 			// a "}" where a value was expected means the entry has no
 			// value; Valve reports it and stops parsing the block
 			tp.err = errors.New("got } in key")
-		} else {
-			tp.err = errors.New("missing {")
+			return breakParse
 		}
-		return breakParse
+		tp.last.addSoftError("missing {")
+		return parseTextKey
 	case textItemEOF:
 		if len(tp.stack) > 0 {
 			// stream ended before a value was read
 			tp.err = errors.New("null key")
-		} else {
-			tp.err = errors.New("missing {")
+			return breakParse
 		}
-		return breakParse
+		tp.last.addSoftError("missing {")
+		return parseTextKey
 	case textItemError:
 		tp.err = errors.New(item.val)
 		return breakParse
@@ -234,21 +326,50 @@ func parseTextValue(tp *textParser) textParseStateFn {
 	}
 }
 
-// ReadText parses Valve text-format KeyValues. It aborts on the first
-// error and returns no tree; Valve instead recovers and keeps a partial
-// tree with the error reported.
-func ReadText(reader io.Reader) (ValveDataFile, error) {
+// ReadText parses Valve text-format KeyValues. Fatal errors abort the
+// parse and return no tree; non-fatal reports are attached to the nodes
+// they relate to (see ValveDataFile.SoftErrors), like Valve, which keeps
+// the loaded tree. The variadic conditions name the platform flags that
+// EvaluateConditional resolves as true; with none given the desktop
+// Steam client is assumed.
+func ReadText(reader io.Reader, conds ...Conditional) (ValveDataFile, error) {
 
 	sb := &strings.Builder{}
 
 	if _, err := io.Copy(sb, reader); err != nil {
 		return nil, err
 	}
+	data := sb.String()
 
-	p := newTextParser(newTextLexer(sb.String()))
+	// UTF-16LE BOM: the string-based LoadFromBuffer translates the rest
+	// of the buffer to UTF-8 (V_UnicodeToUTF8) before parsing. Unpaired
+	// surrogates decode as U+FFFD, matching the conversion's replacement
+	// behavior. A big-endian BOM gets no such treatment and parses as
+	// ordinary (garbage) bytes.
+	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xFE {
+		data = utf16LeToUtf8(data[2:])
+	}
+
+	// the buffer is a C string: everything after the first NUL byte is
+	// never parsed (Q_strlen)
+	if i := strings.IndexByte(data, 0); i >= 0 {
+		data = data[:i]
+	}
+
+	p := newTextParser(newTextLexer(data), conds)
 	if err := p.run(); err != nil {
 		return nil, p.err
 	}
 
 	return p.kv, nil
+}
+
+// utf16LeToUtf8 decodes little-endian UTF-16 code units (surrogate pairs
+// combined, unpaired units replaced with U+FFFD) and re-encodes UTF-8.
+func utf16LeToUtf8(s string) string {
+	units := make([]uint16, 0, len(s)/2)
+	for i := 0; i+1 < len(s); i += 2 {
+		units = append(units, uint16(s[i])|uint16(s[i+1])<<8)
+	}
+	return string(utf16.Decode(units))
 }
