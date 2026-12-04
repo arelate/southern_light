@@ -46,8 +46,8 @@ const (
 var ProtonRuntimesNames = map[string]string{
 	UmuProton:      "umu-proton",
 	ProtonGeCustom: "proton-ge",
-	ProtonCachyOs:  "proton-cachyos",
-	ProtonEm:       "proton-em",
+	//ProtonCachyOs:  "proton-cachyos",
+	//ProtonEm:       "proton-em",
 }
 
 var SteamProtonDirectories = map[string]string{

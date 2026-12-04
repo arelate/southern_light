@@ -8,11 +8,11 @@ import (
 
 const (
 	// GitHub binaries
-	UmuLauncher        = "Open-Wine-Components/umu-launcher"
-	UmuProton          = "Open-Wine-Components/umu-proton"
-	ProtonGeCustom     = "GloriousEggroll/proton-ge-custom"
-	ProtonCachyOs      = "CachyOS/proton-cachyos"
-	ProtonEm           = "Etaash-mathamsetty/Proton"
+	UmuLauncher    = "Open-Wine-Components/umu-launcher"
+	UmuProton      = "Open-Wine-Components/umu-proton"
+	ProtonGeCustom = "GloriousEggroll/proton-ge-custom"
+	//ProtonCachyOs      = "CachyOS/proton-cachyos"
+	//ProtonEm           = "Etaash-mathamsetty/Proton"
 	CrossOver          = "CrossOver"
 	WineMacOs          = "Gcenx/macOS_Wine_builds"
 	GamePortingToolkit = "Gcenx/game-porting-toolkit"
@@ -47,16 +47,16 @@ var OsWineBinaries = []Binary{
 		GitHubAssetGlob: tarGz,
 		OS:              vangogh_integration.Linux,
 	},
-	{
-		GitHubOwnerRepo: ProtonCachyOs,
-		GitHubAssetGlob: "*-x86_64.tar.xz",
-		OS:              vangogh_integration.Linux,
-	},
-	{
-		GitHubOwnerRepo: ProtonEm,
-		GitHubAssetGlob: tarXz,
-		OS:              vangogh_integration.Linux,
-	},
+	//{
+	//	GitHubOwnerRepo: ProtonCachyOs,
+	//	GitHubAssetGlob: "*-x86_64.tar.xz",
+	//	OS:              vangogh_integration.Linux,
+	//},
+	//{
+	//	GitHubOwnerRepo: ProtonEm,
+	//	GitHubAssetGlob: tarXz,
+	//	OS:              vangogh_integration.Linux,
+	//},
 	{
 		Title:   CrossOver,
 		Version: "26.3.0",
