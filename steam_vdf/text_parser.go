@@ -189,6 +189,18 @@ func parseTextKey(tp *textParser) textParseStateFn {
 		item := tp.nextItem()
 		switch item.typ {
 		case textItemKeyValue:
+			if item.val == "" && len(tp.stack) > 0 {
+				// an empty token where a key name was expected: Valve
+				// reports it and abandons the block without creating the
+				// key. The empty token is consumed, so the enclosing
+				// block carries on with the next one. The report has no
+				// key of its own — Valve's error context is still the
+				// previous key's, stale — so it attaches to the
+				// enclosing block's node.
+				tp.stack[len(tp.stack)-1].addSoftError("got empty keyname")
+				tp.stack = tp.stack[:len(tp.stack)-1]
+				return parseTextKey
+			}
 			if len(tp.stack) == 0 {
 				// root loop: an empty first token ends the parse
 				// silently, and #include/#base are macros rather than
@@ -204,6 +216,16 @@ func parseTextKey(tp *textParser) textParseStateFn {
 					continue
 				}
 			}
+			tp.last = &KeyValues{Key: item.val}
+			if len(tp.stack) == 0 {
+				tp.kv = append(tp.kv, tp.last)
+			} else {
+				tp.stack[len(tp.stack)-1].Values = append(tp.stack[len(tp.stack)-1].Values, tp.last)
+			}
+			return parseTextValue
+		case textItemLeftCurlyBracket:
+			// at a key position "{" is an ordinary key name: Valve's
+			// key-position check only looks for "}"
 			tp.last = &KeyValues{Key: item.val}
 			if len(tp.stack) == 0 {
 				tp.kv = append(tp.kv, tp.last)
@@ -254,74 +276,77 @@ func parseTextValue(tp *textParser) textParseStateFn {
 		accepted = tp.evaluateConditional(item.val)
 		item = tp.nextItem()
 	}
-	if !accepted {
-		// the node is still parsed, then discarded
-		tp.reject(tp.last)
-	}
 	switch item.typ {
 	case textItemKeyValue:
 		if item.cond {
 			if len(tp.stack) > 0 {
 				// a tag directly after the first one is malformed; Valve
-				// stops parsing the block here
-				tp.err = errors.New("got conditional between key and value")
-				return breakParse
+				// reports it and stops parsing the block. The tag is
+				// consumed and the node stays in the tree: the removal
+				// check is only reached at a normal iteration end.
+				tp.last.addSoftError("got conditional between key and value")
+				tp.stack = tp.stack[:len(tp.stack)-1]
+				return parseTextKey
 			}
 			// at the root the tag token simply fails the "{" check
 			tp.last.addSoftError("missing {")
-			return parseTextKey
-		}
-		if len(tp.stack) > 0 {
+		} else if len(tp.stack) > 0 {
 			// SetStringValue plus the typed-value block: the raw token is
 			// kept as Value and the classified form as Type/TypedValue,
 			// so a text-parsed tree round-trips through WriteBinary
 			tp.last.Value = &item.val
 			tp.last.Type, tp.last.TypedValue = inferValueTyped(item.val)
 			// after a value, Valve reads one extra token to spot a
-			// trailing conditional tag; anything else is pushed back
+			// trailing conditional tag; anything else is pushed back.
+			// The trailing tag re-evaluates acceptance, overwriting the
+			// first tag's result like bAccepted is reassigned.
 			peek := tp.nextItem()
 			if peek.cond {
-				if !tp.evaluateConditional(peek.val) {
-					tp.reject(tp.last)
-				}
+				accepted = tp.evaluateConditional(peek.val)
 			} else {
 				tp.unread(peek)
 			}
-			return parseTextKey
+		} else {
+			// at the root, only "{" may follow a key. Valve reports
+			// "missing {" and keeps the key without a value (the token is
+			// consumed and dropped); the do-while continues with the next
+			// token.
+			tp.last.addSoftError("missing {")
 		}
-		// at the root, only "{" may follow a key. Valve reports
-		// "missing {" and keeps the key without a value (the token is
-		// consumed and dropped); the do-while continues with the next
-		// token.
-		tp.last.addSoftError("missing {")
-		return parseTextKey
 	case textItemLeftCurlyBracket:
 		if len(tp.stack) >= 100 {
 			// recursion overflow: Valve returns from the nested
 			// RecursiveLoadFromBuffer immediately, leaving the key
-			// valueless, so parsing continues in the enclosing block
+			// valueless, so parsing continues in the enclosing block;
+			// this iteration still ends normally
 			tp.last.addSoftError("recursion overflow")
-			return parseTextKey
+		} else {
+			tp.stack = append(tp.stack, tp.last)
 		}
-		tp.stack = append(tp.stack, tp.last)
-		return parseTextKey
 	case textItemRightCurlyBracket:
 		if len(tp.stack) > 0 {
 			// a "}" where a value was expected means the entry has no
-			// value; Valve reports it and stops parsing the block
-			tp.err = errors.New("got } in key")
-			return breakParse
+			// value; Valve reports it and stops parsing the block. The
+			// brace is consumed, the node stays valueless in the tree,
+			// and the enclosing block continues with the next token.
+			tp.last.addSoftError("got } in key")
+			tp.stack = tp.stack[:len(tp.stack)-1]
+			return parseTextKey
 		}
+		// at the root a closing brace is not the "{" a key wants
 		tp.last.addSoftError("missing {")
-		return parseTextKey
 	case textItemEOF:
 		if len(tp.stack) > 0 {
-			// stream ended before a value was read
-			tp.err = errors.New("null key")
-			return breakParse
+			// stream ended before a value was read; Valve reports it and
+			// stops parsing the block, leaving the node valueless. The
+			// enclosing blocks re-read the same end of input at their key
+			// positions, so the EOF token is pushed back for them.
+			tp.last.addSoftError("got NULL key")
+			tp.stack = tp.stack[:len(tp.stack)-1]
+			tp.unread(item)
+			return parseTextKey
 		}
 		tp.last.addSoftError("missing {")
-		return parseTextKey
 	case textItemError:
 		tp.err = errors.New(item.val)
 		return breakParse
@@ -329,6 +354,13 @@ func parseTextValue(tp *textParser) textParseStateFn {
 		tp.err = errors.New("unhandled parseTextValue item type")
 		return breakParse
 	}
+	// a normal iteration end is what reaches Valve's removal check: a
+	// node whose leading tag failed is discarded here, after its
+	// contents have parsed
+	if !accepted {
+		tp.reject(tp.last)
+	}
+	return parseTextKey
 }
 
 // inferValueTyped mirrors KeyValues.cpp RecursiveLoadFromBuffer's
