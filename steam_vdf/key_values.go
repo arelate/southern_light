@@ -8,11 +8,11 @@ import (
 var ErrVdfKeyNotFound = errors.New("vdf key not found")
 
 // KeyValues is a single VDF node. It carries two value representations:
-// Value is the raw text form (populated when parsing text), while
-// Type/TypedValue are the typed binary form (populated when parsing
-// binary). Subtrees use Values and leave the value fields unset. A node
-// parsed from text therefore cannot be written back losslessly with
-// WriteBinary unless the typed fields are populated first.
+// Value is the raw text form, while Type/TypedValue are the typed binary
+// form. Both parsers populate the typed fields — text classifies the
+// token like RecursiveLoadFromBuffer's typed-value block, binary reads
+// them from the records — so a text-parsed tree round-trips through
+// WriteBinary. Subtrees use Values and leave the value fields unset.
 type KeyValues struct {
 	Key        string
 	Value      *string

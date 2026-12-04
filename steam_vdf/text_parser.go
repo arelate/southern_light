@@ -3,6 +3,7 @@ package steam_vdf
 import (
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
@@ -271,7 +272,11 @@ func parseTextValue(tp *textParser) textParseStateFn {
 			return parseTextKey
 		}
 		if len(tp.stack) > 0 {
+			// SetStringValue plus the typed-value block: the raw token is
+			// kept as Value and the classified form as Type/TypedValue,
+			// so a text-parsed tree round-trips through WriteBinary
 			tp.last.Value = &item.val
+			tp.last.Type, tp.last.TypedValue = inferValueTyped(item.val)
 			// after a value, Valve reads one extra token to spot a
 			// trailing conditional tag; anything else is pushed back
 			peek := tp.nextItem()
@@ -324,6 +329,144 @@ func parseTextValue(tp *textParser) textParseStateFn {
 		tp.err = errors.New("unhandled parseTextValue item type")
 		return breakParse
 	}
+}
+
+// inferValueTyped mirrors KeyValues.cpp RecursiveLoadFromBuffer's
+// typed-value block: it classifies the token so a text-parsed leaf
+// carries the same typed form binary parsing produces, which is what
+// WriteBinary emits. An empty token keeps TYPE_STRING with an empty
+// value; an 18-byte "0x" + 16-hex token is TYPE_UINT64 — Valve's manual
+// digit loop never rejects, so this follows the oracle's strict hex
+// reading and falls back to TYPE_STRING; a token strtod scans to the end
+// (and further than strtol) is TYPE_FLOAT, stored 32-bit like m_flValue;
+// a token strtol scans fully without overflowing a 64-bit long is
+// TYPE_INT, truncated to 32 bits like m_iValue; anything else keeps
+// TYPE_STRING with the raw token.
+func inferValueTyped(value string) (BinaryType, any) {
+	n := len(value)
+	if n == 0 {
+		return BinaryTypeString, ""
+	}
+	if n == 18 && value[0] == '0' && value[1] == 'x' {
+		if v, err := strconv.ParseUint(value[2:18], 16, 64); err == nil {
+			return BinaryTypeUint64, v
+		}
+		return BinaryTypeString, value
+	}
+	mag, neg, iEnd, overflow, ok := cStrtol(value)
+	fval, fEnd, fok := cStrtod(value)
+	if fok && fEnd > iEnd && fEnd == n {
+		return BinaryTypeFloat, float32(fval)
+	}
+	if ok && iEnd == n && !overflow {
+		v := int64(mag)
+		if neg {
+			v = -v
+		}
+		return BinaryTypeInt, uint32(v)
+	}
+	return BinaryTypeString, value
+}
+
+// isCSpace reports C-locale isspace, the byte set strtol skips and
+// ReadToken breaks unquoted tokens on.
+func isCSpace(b byte) bool {
+	switch b {
+	case '\t', '\n', '\v', '\f', '\r', ' ':
+		return true
+	}
+	return false
+}
+
+// strtol's long bounds on a 64-bit long. The overflow test is inclusive
+// (>= LONG_MAX, or negated magnitude >= |LONG_MIN|), so a token spelling
+// LONG_MAX exactly classifies as string even though a real strtol would
+// not set ERANGE there.
+const (
+	longMax    = (uint64(1) << 63) - 1
+	longMinMag = uint64(1) << 63
+)
+
+// cStrtol mirrors strtol(value, &end, 10): leading C-locale isspace,
+// optional sign, then base-10 digits. The magnitude, sign, consumed
+// length and a 64-bit-long overflow flag come back; ok is false when no
+// digits follow the optional sign. Runs longer than 19 digits are past
+// LONG_MAX and LONG_MIN either way, shorter ones are compared exactly.
+func cStrtol(s string) (mag uint64, neg bool, end int, overflow, ok bool) {
+	i := 0
+	for i < len(s) && isCSpace(s[i]) {
+		i++
+	}
+	j := i
+	if j < len(s) && (s[j] == '+' || s[j] == '-') {
+		neg = s[j] == '-'
+		j++
+	}
+	k := j
+	for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+		k++
+	}
+	if k == j {
+		return 0, false, 0, false, false
+	}
+	if k-j > 19 {
+		return 0, neg, k, true, true
+	}
+	m, err := strconv.ParseUint(s[j:k], 10, 64)
+	if err != nil {
+		return 0, neg, k, true, true // unreachable: 19 digits fit uint64
+	}
+	mag = m
+	if neg {
+		overflow = mag >= longMinMag // -mag <= LONG_MIN
+	} else {
+		overflow = mag >= longMax // +mag >= LONG_MAX
+	}
+	return mag, neg, k, overflow, true
+}
+
+// cStrtod mirrors the oracle's strtod approximation for the token grammar
+// KeyValues feeds it: optional sign, digits, optional fraction, optional
+// exponent — no leading-whitespace skip, no hex, no inf/nan. end is the
+// consumed length; ok is false when no digits were seen.
+func cStrtod(s string) (val float64, end int, ok bool) {
+	n := len(s)
+	j := 0
+	if j < n && (s[j] == '+' || s[j] == '-') {
+		j++
+	}
+	k := j
+	seen := false
+	for k < n && s[k] >= '0' && s[k] <= '9' {
+		k++
+		seen = true
+	}
+	if k < n && s[k] == '.' {
+		k++
+		for k < n && s[k] >= '0' && s[k] <= '9' {
+			k++
+			seen = true
+		}
+	}
+	if !seen {
+		return 0, 0, false
+	}
+	if k < n && (s[k] == 'e' || s[k] == 'E') {
+		m := k + 1
+		if m < n && (s[m] == '+' || s[m] == '-') {
+			m++
+		}
+		m2 := m
+		for m2 < n && s[m2] >= '0' && s[m2] <= '9' {
+			m2++
+		}
+		if m2 > m {
+			k = m2
+		}
+	}
+	// a range error keeps the ±Inf value, like Python's float()
+	val, _ = strconv.ParseFloat(s[0:k], 64)
+	return val, k, true
 }
 
 // ReadText parses Valve text-format KeyValues. Fatal errors abort the
