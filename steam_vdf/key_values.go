@@ -84,8 +84,9 @@ func (vdf ValveDataFile) SoftErrors() iter.Seq[string] {
 	}
 }
 
-// At walks nested keys. When duplicate keys exist the LAST match wins,
-// which differs from Valve's KeyValues::FindKey, which returns the first.
+// At walks nested keys. When duplicate keys exist the FIRST match wins,
+// like Valve's KeyValues::FindKey, whose peer loop breaks at the first
+// symbol match.
 func (vdf ValveDataFile) At(pathParts ...string) (*KeyValues, error) {
 
 	current := new(KeyValues{Values: vdf})
@@ -97,6 +98,7 @@ func (vdf ValveDataFile) At(pathParts ...string) (*KeyValues, error) {
 			if kv.Key == part {
 				current = kv
 				found = true
+				break
 			}
 		}
 
