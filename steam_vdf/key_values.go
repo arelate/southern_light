@@ -84,9 +84,33 @@ func (vdf ValveDataFile) SoftErrors() iter.Seq[string] {
 	}
 }
 
+// keyMatch mirrors KeyValues::FindKey's name comparison: names resolve
+// through the KeyValuesSystem symbol table, which hashes caselessly
+// (HashStringCaseless) and compares with V_stricmp — an ASCII-only,
+// case-insensitive match. Non-ASCII bytes compare verbatim.
+func keyMatch(key, name string) bool {
+	if len(key) != len(name) {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		a, b := key[i], name[i]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
 // At walks nested keys. When duplicate keys exist the FIRST match wins,
 // like Valve's KeyValues::FindKey, whose peer loop breaks at the first
-// symbol match.
+// symbol match. Names match case-insensitively like FindKey's symbol
+// comparison.
 func (vdf ValveDataFile) At(pathParts ...string) (*KeyValues, error) {
 
 	current := new(KeyValues{Values: vdf})
@@ -95,7 +119,7 @@ func (vdf ValveDataFile) At(pathParts ...string) (*KeyValues, error) {
 
 		found := false
 		for _, kv := range current.Values {
-			if kv.Key == part {
+			if keyMatch(kv.Key, part) {
 				current = kv
 				found = true
 				break
