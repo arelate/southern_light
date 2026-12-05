@@ -2,7 +2,6 @@ package steam_vdf
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -35,11 +34,31 @@ func HumanReadable() []VdfWriteOptions {
 
 const Ext = ".vdf"
 
+// writeConvertedString mirrors KeyValues::WriteConvertedString: embedded
+// quotes are escaped as \" so the saved text re-parses losslessly. Valve
+// additionally doubles backslashes when the writer has escape sequences
+// enabled (m_bHasEscapeSequences); the module does not implement that
+// mode, so backslashes are written verbatim like Valve's raw mode.
+func writeConvertedString(w io.Writer, s string) error {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' {
+			if _, err := io.WriteString(w, `\`); err != nil {
+				return err
+			}
+		}
+		if _, err := io.WriteString(w, string(c)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // WriteString renders the node in Valve text format. A node opens a brace
 // block when it has children, or when it has neither children nor a
 // value; a node with only a Value is written as a single key/value line.
-// Keys and values are quoted verbatim, without escaping — unlike Valve's
-// Save, which escapes embedded quotes (and backslashes in escape mode).
+// Keys and values pass through writeConvertedString, so embedded quotes
+// are escaped like Valve's Save and the output re-parses losslessly.
 func (kv *KeyValues) WriteString(w io.Writer, depth int, wo ...VdfWriteOptions) error {
 
 	if slices.Contains(wo, VdfTabsIndent) && slices.Contains(wo, VdfSpacesIndent) {
@@ -62,7 +81,13 @@ func (kv *KeyValues) WriteString(w io.Writer, depth int, wo ...VdfWriteOptions) 
 	if _, err := io.WriteString(w, strings.Repeat(indent, depth)); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(w, fmt.Sprintf("\"%s\"", kv.Key)); err != nil {
+	if _, err := io.WriteString(w, "\""); err != nil {
+		return err
+	}
+	if err := writeConvertedString(w, kv.Key); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, "\""); err != nil {
 		return err
 	}
 
@@ -71,7 +96,13 @@ func (kv *KeyValues) WriteString(w io.Writer, depth int, wo ...VdfWriteOptions) 
 		if _, err := io.WriteString(w, strings.Repeat(indent, 2)); err != nil {
 			return err
 		}
-		if _, err := io.WriteString(w, fmt.Sprintf("\"%s\"", *kv.Value)); err != nil {
+		if _, err := io.WriteString(w, "\""); err != nil {
+			return err
+		}
+		if err := writeConvertedString(w, *kv.Value); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(w, "\""); err != nil {
 			return err
 		}
 	}
