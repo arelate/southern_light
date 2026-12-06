@@ -38,7 +38,8 @@ const Ext = ".vdf"
 // quotes are escaped as \" so the saved text re-parses losslessly. Valve
 // additionally doubles backslashes when the writer has escape sequences
 // enabled (m_bHasEscapeSequences); the module does not implement that
-// mode, so backslashes are written verbatim like Valve's raw mode.
+// mode, so backslashes are written verbatim like Valve's raw mode. See
+// lexTextKeyValue in text_lexer.go for the recorded scope decision.
 func writeConvertedString(w io.Writer, s string) error {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -59,6 +60,18 @@ func writeConvertedString(w io.Writer, s string) error {
 // value; a node with only a Value is written as a single key/value line.
 // Keys and values pass through writeConvertedString, so embedded quotes
 // are escaped like Valve's Save and the output re-parses losslessly.
+//
+// Scope decision, recorded for future work: this writer emits the raw
+// text form of each leaf, chosen so text-parsed trees round-trip. Valve's
+// SaveKeyToFile differs structurally: TYPE_STRING leaves with empty
+// values are skipped unless bAllowEmptyString is set; a datatype-NONE
+// leaf is never written (the switch's default case, like TYPE_COLOR's
+// Valve TODO); and typed leaves are formatted from the typed fields —
+// int %d, float %f (6 decimals), uint64 0x%016llX, wstring via
+// Q_UnicodeToUTF8. A binary-parsed tree (typed values only, Value unset)
+// therefore does not Save identically to Valve yet; aligning the writer
+// with SaveKeyToFile would mean formatting from Type/TypedValue and
+// adding the skip rules above.
 func (kv *KeyValues) WriteString(w io.Writer, depth int, wo ...VdfWriteOptions) error {
 
 	if slices.Contains(wo, VdfTabsIndent) && slices.Contains(wo, VdfSpacesIndent) {

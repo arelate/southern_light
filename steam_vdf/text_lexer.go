@@ -176,6 +176,15 @@ func lexText(tl *textLexer) textLexStateFn {
 // feature — files authored with CUtlBuffer escape conversion; Steam's
 // own configuration files don't use escape sequences, so raw mode is
 // what they need.)
+//
+// Scope decision, recorded for future work: escape mode stays
+// unimplemented as a knob. Implementing it means touching both sides of
+// the round trip at once — the reader (this lexer's decode plus the
+// parser's token handling) and the writer (writeConvertedString must
+// double backslashes when the flag is set, like WriteConvertedString
+// does under m_bHasEscapeSequences). Adding one half alone makes saved
+// text unparseable or parsed text unsavable, so the knob has to be a
+// reader+writer pair or not at all.
 func lexTextKeyValue(tl *textLexer) textLexStateFn {
 	for {
 		if tl.peek() == quotationMark {
