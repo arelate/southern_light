@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"text/scanner"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -80,6 +79,15 @@ func (tl *textLexer) emit(t textItemType) {
 //   - "{" and "}" are single-character control tokens
 //   - anything else is an unquoted token, read until whitespace or a
 //     control character ('"', '{', '}')
+//
+// isSpace mirrors CUtlBuffer::EatWhiteSpace's isspace check: the C
+// locale set (space, \t, \n, \v, \f, \r). unicode.IsSpace would treat
+// U+00A0 and friends as separators, but in Valve's byte-wise text reader
+// they are token content.
+func isSpace(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r'
+}
+
 func lexText(tl *textLexer) textLexStateFn {
 	for {
 		// eat whitespace. CUtlBuffer::EatWhiteSpace uses C isspace (ASCII
@@ -91,7 +99,7 @@ func lexText(tl *textLexer) textLexStateFn {
 				tl.emit(textItemEOF)
 				return nil
 			}
-			if !unicode.IsSpace(r) {
+			if !isSpace(r) {
 				tl.backup()
 				break
 			}
@@ -131,7 +139,7 @@ func lexText(tl *textLexer) textLexStateFn {
 		wasConditional := false
 		for {
 			r := tl.next()
-			if r == scanner.EOF || unicode.IsSpace(r) ||
+			if r == scanner.EOF || isSpace(r) ||
 				r == quotationMark || r == leftCurlyBracket || r == rightCurlyBracket {
 				tl.backup()
 				break
