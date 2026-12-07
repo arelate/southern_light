@@ -57,5 +57,5 @@ func PrintParams(
 		pvs = append(pvs, fmt.Sprintf("%s=%s", p, strings.Join(params[p], ",")))
 	}
 
-	ppa.EndWithResult(strings.Join(pvs, "; "))
+	ppa.EndWithResult("%s", strings.Join(pvs, "; "))
 }

@@ -343,10 +343,16 @@ func parseTextValue(tp *textParser) textParseStateFn {
 			// positions, so the EOF token is pushed back for them.
 			tp.last.addSoftError("got NULL key")
 			tp.stack = tp.stack[:len(tp.stack)-1]
-			tp.unread(item)
-			return parseTextKey
+		} else {
+			// at the root the stream end is not the "{" a key wants
+			tp.last.addSoftError("missing {")
 		}
-		tp.last.addSoftError("missing {")
+		// the EOF item is pushed back in both branches: the key state
+		// reads it as pending instead of pulling the zero item the
+		// closed lexer channel yields from now on, which would surface
+		// as a bogus parse error
+		tp.unread(item)
+		return parseTextKey
 	case textItemError:
 		tp.err = errors.New(item.val)
 		return breakParse

@@ -110,12 +110,20 @@ func keyMatch(key, name string) bool {
 // At walks nested keys. When duplicate keys exist the FIRST match wins,
 // like Valve's KeyValues::FindKey, whose peer loop breaks at the first
 // symbol match. Names match case-insensitively like FindKey's symbol
-// comparison.
+// comparison, and an empty final part returns the node reached so far,
+// like FindKey's empty-name guard ("return the current key if a NULL
+// subkey is asked for").
 func (vdf ValveDataFile) At(pathParts ...string) (*KeyValues, error) {
 
-	current := new(KeyValues{Values: vdf})
+	current := &KeyValues{Values: vdf}
 
-	for _, part := range pathParts {
+	for i, part := range pathParts {
+
+		// a mid-path empty part is still looked up like any other name
+		// (and matches nothing); only a trailing empty part short-circuits
+		if part == "" && i == len(pathParts)-1 {
+			continue
+		}
 
 		found := false
 		for _, kv := range current.Values {
