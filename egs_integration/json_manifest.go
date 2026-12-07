@@ -12,6 +12,10 @@ import (
 
 const hashLen = 20
 
+// JsonManifest is the wire format of a JSON manifest. Numeric fields
+// (versions, ids, hashes, sizes, offsets) are encoded as decimal strings of
+// 3-digit little-endian groups, one group per byte; ChunkShaList values are
+// hex strings; Guid values are 32 hex characters.
 type JsonManifest struct {
 	ManifestFileVersion string   `json:"ManifestFileVersion"`
 	IsFileData          bool     `json:"bIsFileData"`
@@ -43,11 +47,11 @@ type JsonManifest struct {
 	CustomFields      map[string]string `json:"CustomFields"`
 }
 
+// parseJsonInt decodes a value encoded as little-endian sequences of 3-digit
+// decimal groups, one group per byte; e.g. "013000000000" decodes to 13.
 func parseJsonInt(inStr string) (*big.Int, error) {
 
-	// values are encoded as little-endian sequences of 3-digit decimal groups,
-	// each representing a single byte; a truncated trailing group would otherwise
-	// slice out of range and panic
+	// a truncated trailing group would otherwise slice out of range and panic
 	if len(inStr)%3 != 0 {
 		return nil, errors.New("json int must be encoded in groups of 3 digits")
 	}
@@ -68,6 +72,8 @@ func parseJsonInt(inStr string) (*big.Int, error) {
 	return num, nil
 }
 
+// parseJsonHash decodes the JSON hash encoding (decimal 3-digit little-endian
+// groups) into a fixed-length byte array.
 func parseJsonHash(hash string) ([]byte, error) {
 
 	num, err := parseJsonInt(hash)
@@ -108,6 +114,9 @@ func (jm *JsonManifest) Manifest() (*Manifest, error) {
 	return manifest, nil
 }
 
+// metadata converts the JSON metadata into the shared Metadata struct.
+// ManifestFileVersion maps to FeatureLevel; the meta data Version stays 0
+// because the JSON format does not carry one.
 func (jm *JsonManifest) metadata() (*Metadata, error) {
 
 	var err error
@@ -137,6 +146,10 @@ func (jm *JsonManifest) metadata() (*Metadata, error) {
 	}), nil
 }
 
+// filelist converts the JSON file list into the shared FileList. The flag
+// bits match the binary format: 1=read-only, 2=compressed, 4=executable.
+// The JSON format does not carry SymlinkTarget, InstallTags or part DataSize,
+// so those are left unset; the window size of every JSON chunk is 1 MiB.
 func (jm *JsonManifest) filelist() (*FileList, error) {
 	filelist := new(FileList)
 
@@ -204,6 +217,11 @@ func (jm *JsonManifest) filelist() (*FileList, error) {
 	return filelist, nil
 }
 
+// chunklist reconstructs the shared ChunkList. The JSON format does not
+// carry a chunk list; it is rebuilt from the parts, deduplicated by chunk
+// UUID (a chunk can be referenced by several parts of several files). Group,
+// Hash, ShaHash and FileSize are filled from the per-chunk lookup maps.
+// File.Size is the sum of its part sizes (uncompressed).
 func (jm *JsonManifest) chunklist(filelist *FileList) (*ChunkList, error) {
 	chunklist := new(ChunkList{
 		Lookup: make(map[uuid.UUID]uint32),
@@ -264,6 +282,8 @@ func (jm *JsonManifest) chunklist(filelist *FileList) (*ChunkList, error) {
 	return chunklist, nil
 }
 
+// uuidString formats a UUID the way the JSON lookup maps are keyed:
+// uppercase, no dashes.
 func uuidString(u uuid.UUID) string {
 
 	us := u.String()

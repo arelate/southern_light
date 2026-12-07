@@ -4,6 +4,8 @@ import "uuid"
 
 const chunkMagic = 0xB1FE3AA2
 
+// ChunkHeader is the preamble of a chunk file. Offset is the absolute
+// offset of the chunk data within the file.
 type ChunkHeader struct {
 	Magic          uint32
 	Version        uint32

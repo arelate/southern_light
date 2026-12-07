@@ -13,7 +13,11 @@ import (
 )
 
 const (
-	maxStringByteLen   = 1 << 20
+	// maxStringByteLen caps a single manifest string. Legitimate strings are
+	// far below this; anything larger is corrupt or malicious input.
+	maxStringByteLen = 1 << 20
+	// chunkPartFixedSize is the standard record size of one chunk part:
+	// uint32 size + 16-byte guid + uint32 offset + uint32 size.
 	chunkPartFixedSize = 28
 )
 
@@ -45,6 +49,11 @@ func readBytes(r io.Reader, n uint) ([]byte, error) {
 	return buf, err
 }
 
+// readString reads one manifest string. The format stores either an ASCII
+// string with a positive length in bytes (including the 1-byte null
+// terminator), or a UTF-16-LE string with a negative length in characters
+// (including the 2-byte null terminator). A length of 0 means the empty
+// string.
 func readString(r io.Reader) (string, error) {
 
 	if length, err := readUint32(r); err != nil {
@@ -70,6 +79,9 @@ func readString(r io.Reader) (string, error) {
 	}
 }
 
+// readUtf16String reads a UTF-16-LE string given its character count (the
+// negative length stored in the header, including the null terminator).
+// Each character is 2 bytes, plus a 2-byte null terminator.
 func readUtf16String(r io.Reader, charCount int32) (string, error) {
 
 	byteLen := int(charCount) * 2
@@ -77,12 +89,10 @@ func readUtf16String(r io.Reader, charCount int32) (string, error) {
 		return "", errors.New("manifest utf16 string is too long")
 	}
 
-	// UTF-16 characters are 2 bytes...
 	if data, err := readBytes(r, uint(byteLen)); err != nil {
 		return "", err
 	} else {
 
-		// ...plus a 2-byte null terminator
 		readLen := len(data) - 2
 		if data[readLen] != 0 || data[readLen+1] != 0 {
 			return "", errors.New("utf16 string must be null terminated")
@@ -97,6 +107,7 @@ func readUtf16String(r io.Reader, charCount int32) (string, error) {
 	}
 }
 
+// readStringsSlice reads a count-prefixed array of manifest strings.
 func readStringsSlice(r io.Reader) ([]string, error) {
 	if length, err := readUint32(r); err != nil {
 		return nil, err
@@ -114,6 +125,9 @@ func readStringsSlice(r io.Reader) ([]string, error) {
 	}
 }
 
+// readUuid reads a chunk UUID. It is stored as four 32-bit groups in
+// little-endian form; it is read back as if the groups were big-endian and
+// rewritten as little-endian, yielding the canonical 16-byte value.
 func readUuid(r io.Reader) (val uuid.UUID, err error) {
 	data := make([]uint32, 4)
 	err = binary.Read(r, binary.BigEndian, &data)
@@ -126,6 +140,9 @@ func readUuid(r io.Reader) (val uuid.UUID, err error) {
 	return val, err
 }
 
+// readManifestMagic verifies the magic bytes shared by all binary manifests.
+// A mismatch means the file is not a binary manifest (e.g. it is JSON), so
+// callers can fall back to the JSON reader.
 func readManifestMagic(r io.Reader) error {
 
 	var magic uint32
@@ -141,6 +158,10 @@ func readManifestMagic(r io.Reader) error {
 	return nil
 }
 
+// readHeader reads the fixed-size binary manifest header. The first field is
+// the header's own byte size, which lets the reader skip over newer header
+// extensions (e.g. the secret GUID and encryption tag of version 22+ headers)
+// without needing to understand them.
 func readHeader(r io.Reader) (*Header, error) {
 
 	var header Header
@@ -168,6 +189,9 @@ func readHeader(r io.Reader) (*Header, error) {
 	return &header, nil
 }
 
+// readMetadata reads the metadata section. Its leading field is the section's
+// own byte size. Fields gated on the data version: BuildId exists when the
+// version is >= 1, and the uninstall action strings when it is >= 2.
 func readMetadata(r io.Reader) (*Metadata, error) {
 
 	var metadata Metadata
@@ -229,6 +253,10 @@ func readMetadata(r io.Reader) (*Metadata, error) {
 	return &metadata, nil
 }
 
+// readChunkList reads the chunk section. Its leading field is the section's
+// own byte size. All per-chunk fields are stored in separate arrays (uuids,
+// then hashes, then sha hashes, then group/window/filesize), so they are
+// read in matching sweeps. Lookup maps each chunk UUID to its index.
 func readChunkList(r io.Reader) (*ChunkList, error) {
 
 	var list ChunkList
@@ -291,6 +319,11 @@ func readChunkList(r io.Reader) (*ChunkList, error) {
 	return &list, nil
 }
 
+// readFileList reads the file section. Its leading field is the section's
+// own byte size. Fields are stored in sweeps: all filenames, then all symlink
+// targets, then all sha hashes, flags, install tags, parts, and the
+// version-gated md5/mime/sha256 fields. Each file's Size is the sum of its
+// part sizes (the uncompressed byte total).
 func readFileList(r io.Reader, chunkList *ChunkList) (*FileList, error) {
 
 	var list FileList
@@ -422,6 +455,8 @@ func readFileList(r io.Reader, chunkList *ChunkList) (*FileList, error) {
 	return &list, nil
 }
 
+// readCustomFields reads a size-prefixed section of keys followed by values,
+// zipped into a map.
 func readCustomFields(r io.ReadSeeker) (*CustomFields, error) {
 
 	var fields CustomFields
@@ -454,6 +489,8 @@ func readCustomFields(r io.ReadSeeker) (*CustomFields, error) {
 	return &fields, err
 }
 
+// readChunkHeader reads a chunk's header. The Offset field is the absolute
+// offset of the chunk data within the file.
 func readChunkHeader(r io.Reader) (*ChunkHeader, error) {
 
 	var chunkHeader ChunkHeader
@@ -494,6 +531,9 @@ func readChunkHeader(r io.Reader) (*ChunkHeader, error) {
 	return &chunkHeader, err
 }
 
+// ReadChunk opens the chunk data at the header's offset and returns a reader
+// over it. Uncompressed chunks are returned in place; compressed ones are
+// wrapped in a zlib reader. Encrypted chunks are not supported.
 func ReadChunk(r io.ReadSeeker) (io.Reader, error) {
 
 	var chunkHeader *ChunkHeader
@@ -522,6 +562,10 @@ func ReadChunk(r io.ReadSeeker) (io.Reader, error) {
 	}
 }
 
+// readBinaryManifest reads a binary manifest. The header's Size field marks
+// where the uncompressed data begins; the sections (metadata, chunk list,
+// file list, custom fields) are stored contiguously and are located by
+// advancing past each section's own size.
 func readBinaryManifest(r io.ReadSeeker) (*Manifest, error) {
 
 	err := readManifestMagic(r)
@@ -557,6 +601,7 @@ func readBinaryManifest(r io.ReadSeeker) (*Manifest, error) {
 			return nil, errors.New("uncompressed data size mismatch")
 		}
 
+		// the SHA-1 covers the decompressed section payload, not the file
 		if sum := sha1.Sum(unzipped); !bytes.Equal(sum[:], manifest.Header.ShaHash) {
 			return nil, errors.New("manifest uncompressed data sha1 mismatch")
 		}
@@ -617,6 +662,9 @@ func readJsonManifest(r io.Reader) (*Manifest, error) {
 	return jsonManifest.Manifest()
 }
 
+// ReadManifest tries the binary reader first; if the magic doesn't match the
+// binary format, it falls back to the JSON reader. Any other binary parse
+// error is returned as-is instead of falling back.
 func ReadManifest(r io.ReadSeeker) (*Manifest, error) {
 
 	if manifest, err := readBinaryManifest(r); err == nil {

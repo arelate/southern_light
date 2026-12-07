@@ -25,6 +25,9 @@ const (
 	StorageEncrypted    uint8 = 0x02
 )
 
+// Manifest is the parsed form of a manifest, whether binary or JSON. The
+// top-level sections are Header, Metadata, ChunkList, FileList and
+// CustomFields; chunk and file details live in the list structs.
 type Manifest struct {
 	Header       *Header
 	Metadata     *Metadata
@@ -33,6 +36,9 @@ type Manifest struct {
 	CustomFields *CustomFields
 }
 
+// Header carries the manifest's fixed-size preamble. Size is the header's
+// own byte length (lets the reader skip newer extensions); ShaHash is the
+// SHA-1 of the uncompressed section payload.
 type Header struct {
 	Size             uint32
 	SizeUncompressed uint32
@@ -42,6 +48,8 @@ type Header struct {
 	FeatureLevel     uint32
 }
 
+// Metadata holds app metadata. Version is the data version: BuildId exists
+// for version >= 1 and the uninstall action strings for version >= 2.
 type Metadata struct {
 	Size                uint32
 	Version             uint8
@@ -61,6 +69,7 @@ type Metadata struct {
 	UninstallActionArgs string
 }
 
+// ChunkList holds all chunks. Lookup maps a chunk UUID to its index in Chunks.
 type ChunkList struct {
 	Size    uint32
 	Version uint8
@@ -69,6 +78,8 @@ type ChunkList struct {
 	Lookup  map[uuid.UUID]uint32
 }
 
+// Chunk is one downloadable unit of data. WindowSize is the uncompressed
+// size of one chunk; FileSize is the compressed size that is downloaded.
 type Chunk struct {
 	Uuid       uuid.UUID
 	Hash       uint64
@@ -78,6 +89,7 @@ type Chunk struct {
 	FileSize   uint64
 }
 
+// chunkDir picks the storage directory based on the manifest feature level.
 func chunkDir(featureLevel uint32) string {
 	if featureLevel >= 22 {
 		return "ChunksV5"
@@ -91,11 +103,13 @@ func chunkDir(featureLevel uint32) string {
 	return "Chunks"
 }
 
+// Path builds the on-disk storage path for the chunk.
 func (chk *Chunk) Path(featureLevel uint32) string {
 	base := fmt.Sprintf("%02d/%016X_%X.chunk", chk.Group, chk.Hash, chk.Uuid[:])
 	return filepath.Join(chunkDir(featureLevel), base)
 }
 
+// FileList holds all files. Size is the section's own byte length.
 type FileList struct {
 	Size    uint32
 	Version uint8
@@ -103,6 +117,10 @@ type FileList struct {
 	List    []File
 }
 
+// File is one installable file. Flags uses bits 1=read-only, 2=compressed,
+// 4=executable. Size is the uncompressed total (sum of part sizes). HashMd5
+// and MimeType exist when the file list version is >= 1; HashSha256 when it
+// is >= 2.
 type File struct {
 	Filename      string
 	SymlinkTarget string
@@ -116,6 +134,10 @@ type File struct {
 	HashSha256    []byte
 }
 
+// ChunkPart is one piece of a file, stored inside a single chunk. DataSize
+// is the full size of the part record (28 bytes minimum: size + guid +
+// offset + size). Offset and Size locate the piece within the chunk's
+// uncompressed window.
 type ChunkPart struct {
 	DataSize  uint32
 	ChunkUuid uuid.UUID
@@ -124,6 +146,8 @@ type ChunkPart struct {
 	Chunk     *Chunk
 }
 
+// CustomFields stores the manifest's optional key/value metadata; keys are
+// stored first, then values.
 type CustomFields struct {
 	Size    uint32
 	Version uint8
