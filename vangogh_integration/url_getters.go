@@ -103,6 +103,8 @@ const (
 	UrlNoValidationParameter          = "no-validation"
 	UrlNoInnoextractParameter         = "no-innoextract"
 	UrlSteamAppIdParameter            = "steam-appid"
+	UrlSteamRuntimeParameter          = "steam-runtime"
+	UrlNoSteamRuntimeParameter        = "no-steam-runtime"
 	UrlUrlParameter                   = "url"
 	UrlNoDlcsParameter                = "no-dlcs"
 	UrlNoExtrasParameter              = "no-extras"
