@@ -6,11 +6,17 @@ github.com/boggydigital/dolo v0.2.26 h1:7bnfqycJST49AzXBgxdWDiaogFrR0PpVtpJLerB7
 github.com/boggydigital/dolo v0.2.26/go.mod h1:ddmTI4n9aCXjPBDSaJIuM99HGXp6cW0G9SufbiNWIuQ=
 github.com/boggydigital/kevlar v0.6.13 h1:Xl4shLJVbxd/jRBktJFrqtm/J+I863yBfGy79heRkOI=
 github.com/boggydigital/kevlar v0.6.13/go.mod h1:qGQojbgP9+XY2gy6rkBMtiRf2OqxE0M7TcXFofCFM60=
+github.com/boggydigital/kevlar v0.7.3 h1:51EYsiV6+TTTozLMzNmGkCqmx5FrQtl4wm8JKAoYOmQ=
+github.com/boggydigital/kevlar v0.7.3/go.mod h1:IJYNebJBLHS+3G5kIg/zSvWJrKBdk4GpRV0+yDiLsUI=
 github.com/boggydigital/nod v0.1.30 h1:/u3FE04mfH5ka1VqoS6uutTmbYbvUaEHyDDJk96uB+k=
 github.com/boggydigital/nod v0.1.30/go.mod h1:bzsGsnXacX7YmctBeqpY0oEQeT1KHqcSNpBhLNbKhfA=
 github.com/boggydigital/redux v0.1.12 h1:NCZTKt1POxW1Fh9JWtneCFOOnfGtX0huMpgmNeuPnXU=
 github.com/boggydigital/redux v0.1.12/go.mod h1:5TkhPsjyEaYQp0+NW2xfVnHfaFQY5HRhoqLZCFU5Lt0=
+github.com/boggydigital/redux v0.1.15 h1:1Gp9SEENXdcxeEy1PPaAbf+gpYAPECqhCW1OkOjkQoo=
+github.com/boggydigital/redux v0.1.15/go.mod h1:oLnEy5ZU5OghQ1h//0RIP4rgFR54D2A1RMvel2I+OGI=
 github.com/boggydigital/testo v0.1.8 h1:NKuKLpWKn8gG3dYq8xNrFYHimxoCTdzLOs242q6jeQo=
 github.com/boggydigital/testo v0.1.8/go.mod h1:8JTO6UKeQPsHS82vbCH/3NLDfewmr/84vVQ6rNLdCas=
 golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
 golang.org/x/net v0.63.0/go.mod h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=
+golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
+golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=

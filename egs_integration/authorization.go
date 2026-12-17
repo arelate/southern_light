@@ -292,7 +292,12 @@ func GetAccessToken(cookieStr string) error {
 		return err
 	}
 
-	if kvTokens.Has(egsTokenKey) {
+	has, err := kvTokens.Has(egsTokenKey)
+	if err != nil {
+		return err
+	}
+
+	if has {
 		if err = kvTokens.Cut(egsTokenKey); err != nil {
 			return err
 		}
@@ -461,7 +466,12 @@ func ResetConnection() error {
 		}
 	}
 
-	if kvTokens.Has(egsTokenKey) {
+	has, err := kvTokens.Has(egsTokenKey)
+	if err != nil {
+		return err
+	}
+
+	if has {
 		if err = kvTokens.Cut(egsTokenKey); err != nil {
 			return err
 		}

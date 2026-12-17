@@ -27,7 +27,7 @@ func (bin *Binary) String() string {
 	}
 }
 
-func (bin *Binary) GetDownloadUrl(kvGitHubReleases kevlar.KeyValues) (string, error) {
+func (bin *Binary) GetDownloadUrl(kvGitHubReleases *kevlar.Store) (string, error) {
 	binaryUrl := bin.DownloadUrl
 
 	if binaryUrl != "" {
@@ -44,7 +44,7 @@ func (bin *Binary) GetDownloadUrl(kvGitHubReleases kevlar.KeyValues) (string, er
 	return latestAsset.BrowserDownloadUrl, nil
 }
 
-func (bin *Binary) GetVersion(kvGitHubReleases kevlar.KeyValues) (string, error) {
+func (bin *Binary) GetVersion(kvGitHubReleases *kevlar.Store) (string, error) {
 	binaryVersion := bin.Version
 	if binaryVersion != "" {
 		return binaryVersion, nil
@@ -58,7 +58,7 @@ func (bin *Binary) GetVersion(kvGitHubReleases kevlar.KeyValues) (string, error)
 	return latestRelease.TagName, nil
 }
 
-func (bin *Binary) GetDigest(kvGitHubReleases kevlar.KeyValues) (string, error) {
+func (bin *Binary) GetDigest(kvGitHubReleases *kevlar.Store) (string, error) {
 	digest := bin.Digest
 
 	if digest != "" {

@@ -79,7 +79,12 @@ func GetCatalogItem(gameAsset *GameAsset, rdx redux.Writeable, force bool) (*Cat
 		return nil, err
 	}
 
-	if !kvCatalogItems.Has(gameAsset.CatalogItemId) || force {
+	has, err := kvCatalogItems.Has(gameAsset.CatalogItemId)
+	if err != nil {
+		return nil, err
+	}
+
+	if !has || force {
 
 		if err = FetchCatalogItem(gameAsset, kvCatalogItems, rdx); err != nil {
 			return nil, err
@@ -89,7 +94,7 @@ func GetCatalogItem(gameAsset *GameAsset, rdx redux.Writeable, force bool) (*Cat
 	return ReadLocalCatalogItem(gameAsset.CatalogItemId, kvCatalogItems)
 }
 
-func FetchCatalogItem(gameAsset *GameAsset, kvCatalogItems kevlar.KeyValues, rdx redux.Writeable) error {
+func FetchCatalogItem(gameAsset *GameAsset, kvCatalogItems *kevlar.Store, rdx redux.Writeable) error {
 
 	client, err := GetClient()
 	if err != nil {
@@ -115,7 +120,7 @@ func FetchCatalogItem(gameAsset *GameAsset, kvCatalogItems kevlar.KeyValues, rdx
 	return ReduceCatalogItem(gameAsset.AppName, gameAsset.CatalogItemId, kvCatalogItems, rdx)
 }
 
-func ReadLocalCatalogItem(catalogItemId string, kvCatalogItems kevlar.KeyValues) (*CatalogItem, error) {
+func ReadLocalCatalogItem(catalogItemId string, kvCatalogItems *kevlar.Store) (*CatalogItem, error) {
 
 	rcCatalogItem, err := kvCatalogItems.Get(catalogItemId)
 	if err != nil {
@@ -146,7 +151,7 @@ func ReadLocalCatalogItem(catalogItemId string, kvCatalogItems kevlar.KeyValues)
 	}
 }
 
-func ReduceCatalogItem(appName, catalogItemId string, kvCatalogItems kevlar.KeyValues, rdx redux.Writeable) error {
+func ReduceCatalogItem(appName, catalogItemId string, kvCatalogItems *kevlar.Store, rdx redux.Writeable) error {
 
 	if err := rdx.MustHave(vangogh_integration.EgsTitleProperty, vangogh_integration.EgsMainGameProperty); err != nil {
 		return err

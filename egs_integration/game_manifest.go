@@ -87,7 +87,12 @@ func GetGameManifest(gameAsset *GameAsset, operatingSystem vangogh_integration.O
 
 	osAppNameKey := fmt.Sprintf("%s-%s", gameAsset.AppName, operatingSystem)
 
-	if !kvGameManifests.Has(osAppNameKey) || force {
+	has, err := kvGameManifests.Has(osAppNameKey)
+	if err != nil {
+		return nil, err
+	}
+
+	if !has || force {
 		if err = FetchGameManifest(osAppNameKey, gameAsset, operatingSystem, kvGameManifests); err != nil {
 			return nil, err
 		}
@@ -107,7 +112,7 @@ func GetGameManifest(gameAsset *GameAsset, operatingSystem vangogh_integration.O
 	return &gameManifest, nil
 }
 
-func FetchGameManifest(key string, gameAsset *GameAsset, operatingSystem vangogh_integration.OperatingSystem, kvGameManifests kevlar.KeyValues) error {
+func FetchGameManifest(key string, gameAsset *GameAsset, operatingSystem vangogh_integration.OperatingSystem, kvGameManifests *kevlar.Store) error {
 
 	client, err := GetClient()
 	if err != nil {

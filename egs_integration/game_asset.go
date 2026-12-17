@@ -118,7 +118,12 @@ func ReadLocalGameAssets(operatingSystem vangogh_integration.OperatingSystem) ([
 		return nil, err
 	}
 
-	if !kvAvailableProducts.Has(egsOsApKey) {
+	has, err := kvAvailableProducts.Has(egsOsApKey)
+	if err != nil {
+		return nil, err
+	}
+
+	if !has {
 		return nil, nil
 	}
 

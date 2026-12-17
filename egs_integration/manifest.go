@@ -169,7 +169,12 @@ func GetManifest(appName string, gameManifest *GameManifest, operatingSystem van
 
 	osAppNameKey := fmt.Sprintf("%s-%s", appName, operatingSystem)
 
-	if !kvManifests.Has(osAppNameKey) || force {
+	has, err := kvManifests.Has(osAppNameKey)
+	if err != nil {
+		return nil, err
+	}
+
+	if !has || force {
 		if err = FetchManifests(osAppNameKey, gameManifest, kvManifests); err != nil {
 			return nil, err
 		}
@@ -186,7 +191,7 @@ func GetManifest(appName string, gameManifest *GameManifest, operatingSystem van
 	return ReadManifest(manifestFile)
 }
 
-func FetchManifests(key string, gameManifest *GameManifest, kvManifests kevlar.KeyValues) error {
+func FetchManifests(key string, gameManifest *GameManifest, kvManifests *kevlar.Store) error {
 
 	manifestUrls, err := gameManifest.Urls()
 	if err != nil {
@@ -214,7 +219,7 @@ func FetchManifests(key string, gameManifest *GameManifest, kvManifests kevlar.K
 	return nil
 }
 
-func FetchManifest(key string, manifestUrl *url.URL, client *http.Client, kvManifests kevlar.KeyValues) error {
+func FetchManifest(key string, manifestUrl *url.URL, client *http.Client, kvManifests *kevlar.Store) error {
 
 	req, err := http.NewRequest(http.MethodGet, manifestUrl.String(), nil)
 	if err != nil {

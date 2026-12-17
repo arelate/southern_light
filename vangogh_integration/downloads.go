@@ -315,7 +315,12 @@ func MapDownloads(
 
 		detSlug, ok := rdx.GetLastVal(GogSlugProperty, id)
 
-		if !kvDetails.Has(id) || !ok {
+		has, err := kvDetails.Has(id)
+		if err != nil {
+			return err
+		}
+
+		if !has || !ok {
 			tpw.Increment()
 			continue
 		}
@@ -371,7 +376,7 @@ func MapDownloads(
 	return nil
 }
 
-func UnmarshalDetails(id string, kvDetails kevlar.KeyValues) (*gog_integration.Details, error) {
+func UnmarshalDetails(id string, kvDetails *kevlar.Store) (*gog_integration.Details, error) {
 
 	rcDetails, err := kvDetails.Get(id)
 	if err != nil {

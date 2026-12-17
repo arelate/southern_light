@@ -8,7 +8,7 @@ import (
 	"github.com/boggydigital/kevlar"
 )
 
-func GetLatestRelease(repo string, kvGitHubReleases kevlar.KeyValues) (*GitHubRelease, error) {
+func GetLatestRelease(repo string, kvGitHubReleases *kevlar.Store) (*GitHubRelease, error) {
 
 	rcReleases, err := kvGitHubReleases.Get(repo)
 	if err != nil {
